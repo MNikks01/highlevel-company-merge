@@ -15,6 +15,7 @@
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; min-width:0; }
   .scroll { max-height:60vh; overflow:auto; }
+  .wide { grid-column: 1 / -1; }
   h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
   table { width:100%; border-collapse:collapse; }
   th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
@@ -50,7 +51,7 @@
     <h2>Merge preview</h2>
     <div id="preview" class="muted">Pick a candidate to see the field-by-field preview.</div>
   </section>
-  <section style="grid-column: 1 / -1">
+  <section class="wide">
     <h2>Recent merges</h2>
     <table><thead><tr><th>When</th><th>Kind</th><th>Survivor ← loser</th><th>Status</th><th>Result</th><th></th></tr></thead><tbody id="merges"></tbody></table>
   </section>

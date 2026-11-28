@@ -96,7 +96,14 @@ Bodies are validated with zod at the edge. An optional bearer `API_KEY` protects
 
 ## Security
 
-Secrets come only from env and are validated at boot. Live mode refuses to start without a token. Logs redact `authorization`. Every input is schema-validated, and every SQL statement is parameterized. The service writes only to the location named in the request, and both companies must belong to it. The containers run as non-root. Still to do before production: OAuth install flow per location (Marketplace app), per-user authorization from HighLevel roles, and rate limits per caller.
+- **Auth:** a bearer `API_KEY` on `/v1/*` (constant-time compare). It is **required in live mode**; the service refuses to start without it. Sandbox mode may run open for local demos.
+- **Input:** bodies, params and headers are zod-validated, and `Idempotency-Key` and `X-Actor` are capped at 200 safe characters. SQL is parameterized everywhere.
+- **Tenant scoping:** a merge only proceeds if both companies belong to the location in the request.
+- **Abuse:** per-client limit on `/v1` (`RATE_LIMIT_PER_MINUTE`, default 300), and a 1 MB body cap.
+- **Browser:** the UI is served with a hash-only CSP (no `unsafe-inline`), `X-Frame-Options: DENY`, `nosniff` and `no-store`. Every value is HTML-escaped before rendering.
+- **Secrets and runtime:** secrets come only from env, logs redact `authorization`, and 500 errors return a request id, never a stack. Containers run as non-root.
+- **Supply chain:** CI runs `npm audit` (high or critical fails the build), a CodeQL scan and a Trivy image scan. Dependabot updates npm, Actions and the base image.
+- **Not done yet:** there is one shared key, so `X-Actor` in the audit log is self-reported and every key holder can reach every location. The fix is the Marketplace OAuth install flow, with one token per location and HighLevel user roles checked on each request. The rate limit is per instance, so it should move to Redis or the gateway when running several API replicas.
 
 ## Scalability
 

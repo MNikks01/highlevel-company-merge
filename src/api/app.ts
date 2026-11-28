@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -15,7 +15,7 @@ import type { Logger } from '../obs/logger.js';
 import { queueDepth, registry } from '../obs/metrics.js';
 import { seedSandbox } from '../sandbox/seed.js';
 
-export interface AppDeps { db: Db; hl: HighLevelClient; queue: JobQueue; log: Logger; config: Pick<Config, 'HIGHLEVEL_MODE' | 'UNDO_WINDOW_HOURS'> & { API_KEY?: string } }
+export interface AppDeps { db: Db; hl: HighLevelClient; queue: JobQueue; log: Logger; config: Pick<Config, 'HIGHLEVEL_MODE' | 'UNDO_WINDOW_HOURS'> & { API_KEY?: string; RATE_LIMIT_PER_MINUTE?: number } }
 
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)).replace(`${path.sep}dist${path.sep}`, path.sep), '../../web');
 const choice = z.enum(['survivor', 'loser']);
@@ -62,6 +62,31 @@ export function buildApp(deps: AppDeps) {
     return reply.status(500).send({ error: 'internal', requestId: req.id });
   });
 
+  // Per-client fixed-window rate limit on /v1 (keyed by API key or IP). In-memory per instance:
+  // shortcut: limits multiply by replica count; move to Redis or the gateway when running several API pods.
+  const limit = config.RATE_LIMIT_PER_MINUTE ?? 300;
+  const windows = new Map<string, { count: number; resetAt: number }>();
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.url.startsWith('/v1/')) return;
+    const now = Date.now();
+    if (windows.size > 10_000) for (const [k, w] of windows) if (w.resetAt <= now) windows.delete(k);
+    const key = req.headers.authorization ?? req.ip;
+    const w = windows.get(key);
+    if (!w || w.resetAt <= now) { windows.set(key, { count: 1, resetAt: now + 60_000 }); return; }
+    if (++w.count > limit) {
+      reply.header('retry-after', Math.ceil((w.resetAt - now) / 1000));
+      return reply.status(429).send({ error: 'rate_limited' });
+    }
+  });
+
+  // Baseline security headers on every response.
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+    reply.header('referrer-policy', 'no-referrer');
+    reply.header('cache-control', 'no-store');
+  });
+
   // Optional bearer auth for everything except health, metrics and the static UI.
   if (config.API_KEY) {
     const expected = Buffer.from(config.API_KEY);
@@ -72,14 +97,26 @@ export function buildApp(deps: AppDeps) {
     });
   }
 
-  const actorOf = (headers: Record<string, unknown>) => String(headers['x-actor'] ?? 'api').slice(0, 200);
+  // x-actor is self-reported by the caller (there is one shared API key, so no user identity yet).
+  const headerToken = z.string().max(200).regex(/^[\w.@:+-]+$/, 'only letters, digits and . @ : + - _');
+  const actorOf = (headers: Record<string, unknown>) => (headers['x-actor'] === undefined ? 'api' : headerToken.parse(headers['x-actor']));
+  const idemOf = (headers: Record<string, unknown>) => (headers['idempotency-key'] === undefined ? undefined : headerToken.parse(headers['idempotency-key']));
 
   registerOps(app as unknown as FastifyInstance, db, queue);
-  app.get('/', async (_req, reply) => reply.type('text/html').send(await readFile(path.join(webDir, 'index.html'), 'utf8')));
+  // The UI's inline script and style are allowed by hash only, so injected markup cannot run scripts.
+  const ui = readFile(path.join(webDir, 'index.html'), 'utf8').then((html) => {
+    const hash = (re: RegExp) => `'sha256-${createHash('sha256').update(re.exec(html)?.[1] ?? '').digest('base64')}'`;
+    const csp = `default-src 'none'; script-src ${hash(/<script>([\s\S]*?)<\/script>/)}; style-src ${hash(/<style>([\s\S]*?)<\/style>/)}; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+    return { html, csp };
+  });
+  app.get('/', async (_req, reply) => {
+    const { html, csp } = await ui;
+    return reply.type('text/html').header('content-security-policy', csp).send(html);
+  });
 
   app.post('/v1/locations/:locationId/scans', async (req, reply) => {
     const { locationId } = z.object({ locationId: z.string().min(1) }).parse(req.params);
-    const key = String(req.headers['idempotency-key'] ?? `scan:${locationId}:${randomUUID()}`);
+    const key = `scan:${locationId}:${idemOf(req.headers) ?? randomUUID()}`;
     const jobId = await queue.enqueue(db, 'dedupe.scan', { locationId }, key);
     return reply.status(202).send({ jobId });
   });
@@ -128,8 +165,7 @@ export function buildApp(deps: AppDeps) {
 
   app.post('/v1/merges', async (req, reply) => {
     const body = pairBody.parse(req.body);
-    const idem = req.headers['idempotency-key'];
-    const { merge, replayed } = await requestMerge(db, hl, queue, { ...body, actor: actorOf(req.headers), idempotencyKey: typeof idem === 'string' ? idem : undefined });
+    const { merge, replayed } = await requestMerge(db, hl, queue, { ...body, actor: actorOf(req.headers), idempotencyKey: idemOf(req.headers) });
     return reply.status(replayed ? 200 : 202).send(merge);
   });
 
