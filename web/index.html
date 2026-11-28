@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Company merge</title>
+<style>
+  :root { --bg:#f7f7f5; --panel:#fff; --text:#1d1d1b; --muted:#6b6b66; --line:#e3e2dc; --accent:#2457c5; --ok:#1e7a46; --warn:#a35a00; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151513; --panel:#1e1e1b; --text:#ecebe6; --muted:#9a9a93; --line:#33332e; --accent:#7aa2ff; --ok:#5cc28a; --warn:#e0a050; --bad:#ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:14px 20px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.2fr); gap:16px; padding:16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; min-width:0; }
+  .scroll { max-height:60vh; overflow:auto; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-weight:600; color:var(--muted); font-size:12px; }
+  tr.pick { cursor:pointer; } tr.pick:hover, tr.sel { background:color-mix(in srgb, var(--accent) 8%, transparent); }
+  button, input { font:inherit; }
+  button { border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  input[type=text], input:not([type]) { border:1px solid var(--line); background:var(--bg); color:var(--text); border-radius:6px; padding:6px 8px; width:140px; }
+  input[type=radio] { margin-top:3px; flex:none; }
+  .muted { color:var(--muted); } .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  .chip { display:inline-block; padding:1px 7px; border-radius:10px; border:1px solid var(--line); font-size:12px; margin:0 4px 2px 0; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+  label.cell { display:flex; gap:6px; align-items:flex-start; cursor:pointer; word-break:break-word; }
+  #status { margin-left:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Company merge</h1>
+  <label>Location <input id="loc" value="loc_demo"></label>
+  <button id="seed" title="Sandbox only">Seed sandbox</button>
+  <button id="scan" class="primary">Scan for duplicates</button>
+  <span id="status" class="muted" role="status" aria-live="polite"></span>
+</header>
+<main>
+  <section>
+    <h2>Duplicate candidates <span id="count" class="muted"></span></h2>
+    <div class="scroll"><table><thead><tr><th>Score</th><th>Company A</th><th>Company B</th><th>Why</th></tr></thead><tbody id="cands"></tbody></table></div>
+  </section>
+  <section>
+    <h2>Merge preview</h2>
+    <div id="preview" class="muted">Pick a candidate to see the field-by-field preview.</div>
+  </section>
+  <section style="grid-column: 1 / -1">
+    <h2>Recent merges</h2>
+    <table><thead><tr><th>When</th><th>Kind</th><th>Survivor ← loser</th><th>Status</th><th>Result</th><th></th></tr></thead><tbody id="merges"></tbody></table>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const loc = () => $('loc').value.trim();
+const say = (msg, cls = 'muted') => { $('status').className = cls; $('status').textContent = msg; };
+async function api(path, opts = {}) {
+  const headers = { 'x-actor': 'demo-ui', ...(opts.body ? { 'content-type': 'application/json' } : {}), ...(opts.headers || {}) };
+  const res = await fetch(path, { ...opts, headers, body: opts.body && JSON.stringify(opts.body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || data.error || res.statusText);
+  return data;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitJob(id) { for (;;) { const j = await api(`/v1/jobs/${id}`); if (j.status === 'done' || j.status === 'dead') return j; await sleep(400); } }
+async function waitMerge(id) { for (;;) { const m = await api(`/v1/merges/${id}`); if (m.status === 'completed' || m.status === 'failed') return m; await sleep(400); } }
+
+$('seed').onclick = async () => {
+  try { say('Seeding…'); const r = await api('/v1/sandbox/seed', { method: 'POST', body: { locationId: loc(), companies: 2000, duplicateRate: 0.1 } });
+    say(`Seeded ${r.companies} companies (${r.duplicates} injected duplicates).`, 'ok'); } catch (e) { say(e.message, 'bad'); }
+};
+$('scan').onclick = async () => {
+  try { say('Scanning…'); const { jobId } = await api(`/v1/locations/${encodeURIComponent(loc())}/scans`, { method: 'POST' });
+    const job = await waitJob(jobId);
+    if (job.status === 'dead') throw new Error(job.last_error);
+    say(`Scanned ${job.payload.result.companies} companies.`, 'ok'); await loadCandidates(); } catch (e) { say(e.message, 'bad'); }
+};
+
+async function loadCandidates() {
+  const { total, items } = await api(`/v1/locations/${encodeURIComponent(loc())}/duplicates?limit=100`);
+  $('count').textContent = `(${total})`;
+  $('cands').innerHTML = items.map((c) => `<tr class="pick" data-a="${esc(c.company_a)}" data-b="${esc(c.company_b)}" data-id="${c.id}">
+    <td>${Number(c.score).toFixed(2)}</td><td>${esc(c.name_a)}</td><td>${esc(c.name_b)}</td>
+    <td>${c.reasons.map((r) => `<span class="chip ${r.weight < 0 ? 'warn' : ''}">${esc(r.signal)}</span>`).join('')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No open candidates. Seed, then scan.</td></tr>';
+  for (const tr of $('cands').querySelectorAll('tr.pick')) tr.onclick = () => {
+    for (const x of $('cands').querySelectorAll('tr.sel')) x.classList.remove('sel');
+    tr.classList.add('sel'); preview({ companyA: tr.dataset.a, companyB: tr.dataset.b }, tr.dataset.id);
+  };
+}
+
+let current = null;
+async function preview(pair, candidateId) {
+  $('preview').innerHTML = 'Loading…';
+  try {
+    const p = await api('/v1/merges/preview', { method: 'POST', body: { locationId: loc(), ...pair } });
+    current = { ...p, candidateId };
+    const rows = p.plan.decisions.filter((d) => d.reason !== 'both_empty').map((d) => `<tr>
+      <td>${esc(d.field)}</td>
+      <td><label class="cell"><input type="radio" name="f_${d.field}" value="survivor" ${d.choice === 'survivor' ? 'checked' : ''}>${esc(d.survivorValue) || '<span class="muted">empty</span>'}</label></td>
+      <td><label class="cell"><input type="radio" name="f_${d.field}" value="loser" ${d.choice === 'loser' ? 'checked' : ''}>${esc(d.loserValue) || '<span class="muted">empty</span>'}</label></td>
+      <td class="muted">${esc(d.reason.replaceAll('_', ' '))}</td></tr>`).join('');
+    const a = p.loserAssociations;
+    $('preview').innerHTML = `<div class="row"><b>Keep:</b> ${esc(p.survivor.name)} <span class="muted">${esc(p.survivor.id)}</span> <b>Merge in:</b> ${esc(p.loser.name)} <span class="muted">${esc(p.loser.id)}</span></div>
+      <table><thead><tr><th>Field</th><th>Survivor</th><th>Loser</th><th>Default because</th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="muted">${a ? `Moves ${a.contacts} contacts (${a.sharedContacts} already linked to both), ${a.opportunities} opportunities and ${a.notes} notes to the survivor.` : 'Association endpoints are not verified in live mode, so this merge can be previewed but not run.'}</p>
+      <div class="row"><button id="swap">Swap survivor</button><button id="go" class="primary" ${p.executable ? '' : 'disabled'}>Merge</button><button id="dismiss">Not a duplicate</button></div>`;
+    $('swap').onclick = () => preview({ survivorId: p.loser.id, loserId: p.survivor.id }, candidateId);
+    $('go').onclick = merge;
+    $('dismiss').onclick = async () => { await api(`/v1/duplicates/${candidateId}/dismiss`, { method: 'POST' }); $('preview').textContent = 'Dismissed.'; loadCandidates(); };
+  } catch (e) { $('preview').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+}
+
+async function merge() {
+  const overrides = {};
+  for (const d of current.plan.decisions) {
+    const el = document.querySelector(`input[name="f_${d.field}"]:checked`);
+    if (el && el.value !== d.choice) overrides[d.field] = el.value;
+  }
+  try {
+    $('go').disabled = true; say('Merging…');
+    const m = await api('/v1/merges', { method: 'POST', body: { locationId: loc(), survivorId: current.survivor.id, loserId: current.loser.id, overrides }, headers: { 'idempotency-key': crypto.randomUUID() } });
+    const done = await waitMerge(m.id);
+    say(done.status === 'completed' ? 'Merged.' : `Merge failed: ${done.error}`, done.status === 'completed' ? 'ok' : 'bad');
+    $('preview').innerHTML = '<span class="muted">Pick another candidate.</span>';
+    await Promise.all([loadCandidates(), loadMerges()]);
+  } catch (e) { say(e.message, 'bad'); $('go').disabled = false; }
+}
+
+async function loadMerges() {
+  const { items } = await api(`/v1/locations/${encodeURIComponent(loc())}/merges`);
+  $('merges').innerHTML = items.map((m) => {
+    const r = m.result?.relinked;
+    const canUndo = m.kind === 'merge' && !m.undone_by && (m.status === 'completed' || m.status === 'failed');
+    return `<tr><td class="muted">${new Date(m.created_at).toLocaleString()}</td><td>${m.kind}</td>
+      <td>${esc(m.survivor_name)} ← ${esc(m.loser_name)}</td>
+      <td class="${m.status === 'completed' ? 'ok' : m.status === 'failed' ? 'bad' : 'muted'}">${m.status}${m.undone_by ? ' (undone)' : ''}</td>
+      <td class="muted">${r ? `${r.contacts} contacts, ${r.opportunities} deals, ${r.notes} notes` : esc(m.error || '')}</td>
+      <td>${canUndo ? `<button data-undo="${m.id}">Undo</button>` : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="muted">None yet.</td></tr>';
+  for (const b of $('merges').querySelectorAll('button[data-undo]')) b.onclick = async () => {
+    try { b.disabled = true; say('Undoing…'); const u = await api(`/v1/merges/${b.dataset.undo}/undo`, { method: 'POST' });
+      const done = await waitMerge(u.id); say(done.status === 'completed' ? 'Undone. Rescan to see the pair again.' : `Undo failed: ${done.error}`, done.status === 'completed' ? 'ok' : 'bad');
+      loadMerges(); } catch (e) { say(e.message, 'bad'); }
+  };
+}
+
+$('loc').onchange = () => { loadCandidates(); loadMerges(); };
+loadCandidates().catch(() => {}); loadMerges().catch(() => {});
+</script>
+</body>
+</html>
