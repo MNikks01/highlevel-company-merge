@@ -1,0 +1,54 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy: { matrix: { node: [22, 24] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ matrix.node }}", cache: npm }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Detection eval (seeded data)
+        run: npm run eval -- 5000
+      - name: Chaos run (20% injected API failures)
+        run: npm run chaos -- 2000 100 0.2
+
+  e2e-postgres:
+    runs-on: ubuntu-latest
+    needs: test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: merge, POSTGRES_PASSWORD: merge, POSTGRES_DB: merge }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U merge" --health-interval 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://merge:merge@localhost:5432/merge
+      PORT: "3000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - name: Start service against real Postgres
+        run: node dist/src/main.js > service.log 2>&1 &
+      - run: scripts/smoke.sh
+      - if: failure()
+        run: cat service.log
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with: { context: ., push: false, tags: "highlevel-company-merge:ci", cache-from: type=gha, cache-to: "type=gha,mode=max" }
