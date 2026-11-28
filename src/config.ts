@@ -19,6 +19,7 @@ const schema = z.object({
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
   /** If set, /v1/* requires `Authorization: Bearer <API_KEY>`. */
   API_KEY: z.string().min(16).optional(),
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(300),
 });
 
 export type Config = z.infer<typeof schema>;
@@ -27,6 +28,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const cfg = schema.parse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== '')));
   if (cfg.HIGHLEVEL_MODE === 'live' && !cfg.HIGHLEVEL_TOKEN) {
     throw new Error('HIGHLEVEL_TOKEN is required when HIGHLEVEL_MODE=live');
+  }
+  // Live mode acts on a real customer account: never serve its API unauthenticated.
+  if (cfg.HIGHLEVEL_MODE === 'live' && cfg.ROLE !== 'worker' && !cfg.API_KEY) {
+    throw new Error('API_KEY is required when HIGHLEVEL_MODE=live');
   }
   return cfg;
 }

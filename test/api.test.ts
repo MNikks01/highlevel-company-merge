@@ -68,3 +68,37 @@ describe('HTTP API', () => {
     expect(metrics.body).toContain('job_queue_depth');
   });
 });
+
+describe('security', () => {
+  it('sends security headers and a hash-based CSP for the UI', async () => {
+    const { app } = await makeApp();
+    const res = await app.inject({ url: '/' });
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['x-frame-options']).toBe('DENY');
+    expect(String(res.headers['content-security-policy'])).toMatch(/script-src 'sha256-[A-Za-z0-9+/=]+'/);
+    expect(String(res.headers['content-security-policy'])).not.toContain('unsafe-inline');
+  });
+
+  it('rejects malformed actor and idempotency headers', async () => {
+    const { app, db } = await makeApp();
+    await seedPair(db);
+    const payload = { locationId: 'loc_test', survivorId: 'biz_old', loserId: 'biz_new' };
+    expect((await app.inject({ method: 'POST', url: '/v1/merges', payload, headers: { 'x-actor': '<script>' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/v1/merges', payload, headers: { 'idempotency-key': 'x'.repeat(201) } })).statusCode).toBe(400);
+  });
+
+  it('rate limits /v1 per client but not health checks', async () => {
+    const ctx = await setup();
+    const app = buildApp({ db: ctx.db, hl: ctx.hl, queue: ctx.queue, log, config: { HIGHLEVEL_MODE: 'sandbox', UNDO_WINDOW_HOURS: 24, RATE_LIMIT_PER_MINUTE: 2 } });
+    const codes = [];
+    for (let i = 0; i < 3; i++) codes.push((await app.inject({ url: '/v1/locations/x/duplicates' })).statusCode);
+    expect(codes).toEqual([200, 200, 429]);
+    expect((await app.inject({ url: '/healthz' })).statusCode).toBe(200);
+  });
+
+  it('refuses to start live mode without an API key', async () => {
+    const { loadConfig } = await import('../src/config.js');
+    expect(() => loadConfig({ HIGHLEVEL_MODE: 'live', HIGHLEVEL_TOKEN: 't' })).toThrow(/API_KEY is required/);
+    expect(() => loadConfig({ HIGHLEVEL_MODE: 'live', HIGHLEVEL_TOKEN: 't', ROLE: 'worker' })).not.toThrow();
+  });
+});

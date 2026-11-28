@@ -43,7 +43,7 @@ No hosted demo yet. Screenshots from the sandbox:
 
 | Check | Result |
 |---|---|
-| Unit, integration and API tests (Vitest, embedded Postgres) | **35 passed**. Covers crash between write and journal, retries through 429/503, stale preview, link added mid-merge, concurrent merge (409), undo that keeps later edits, undo after a half-failed merge, and lease fencing |
+| Unit, integration and API tests (Vitest, embedded Postgres) | **39 passed**. Covers crash between write and journal, retries through 429/503, stale preview, link added mid-merge, concurrent merge (409), undo that keeps later edits, undo after a half-failed merge, lease fencing, rate limiting, CSP and header validation |
 | Detection eval, 10,000 seeded companies, threshold 0.6, 3 seeds | precision **0.994 to 0.998**, recall **0.883 to 0.894**. Misses are mostly name-only copies, which the seed creates on purpose |
 | Chaos: 150 merges + 30 undos, 2 workers, **20%** of API calls failing | 180 of 180 completed. 118 jobs needed retries, at most 7 attempts. **0** broken invariants (no dangling or duplicate links, no leftover locks) |
 | Docker Compose on Postgres 16, API + 2 workers | `scripts/smoke.sh` passed. Traces show one span per HighLevel call in Jaeger |
@@ -59,4 +59,5 @@ All detection numbers come from **synthetic data**. They show the method works a
 4. **Field choice uses record-level recency** because per-field timestamps are not available. The preview shows this, and users can override it.
 5. **Link writes are read-then-write**, without conditional updates. There is a small race window if someone edits the same contact during a merge.
 6. **Detection runs in memory per location.** That is fine at 10k companies. Beyond that, move to `pg_trgm` and incremental scans.
-7. **Not deployed, and no load test with production-like latency.** The outbox publisher only logs. Auth is a single API key.
+7. **Not deployed, and no load test with production-like latency.** The outbox publisher only logs.
+8. **Auth is one shared API key** (required in live mode). There are no per-user identities yet, so the audit log's actor is self-reported. The fix is per-location OAuth.
