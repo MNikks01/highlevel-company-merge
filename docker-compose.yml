@@ -20,6 +20,7 @@ services:
       LOG_LEVEL: info
       ROLE: api
     ports: ["${API_PORT:-3000}:3000"]
+    stop_grace_period: 30s
     depends_on: { postgres: { condition: service_healthy } }
 
   worker:
@@ -28,6 +29,7 @@ services:
       <<: *env
       ROLE: worker
     deploy: { replicas: 2 }
+    stop_grace_period: 30s
     depends_on: { postgres: { condition: service_healthy } }
 
 volumes:
