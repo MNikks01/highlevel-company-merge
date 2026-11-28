@@ -49,3 +49,29 @@ describe('job queue', () => {
     expect(q.backoffMs(20)).toBeLessThan(1000);
   });
 });
+
+describe('worker shutdown', () => {
+  it('finishes the running job and claims nothing new after stop()', async () => {
+    const { db, queue } = await setup();
+    const { Worker } = await import('../src/jobs/worker.js');
+    const { log } = await import('./helpers.js');
+    let release!: () => void;
+    const started: number[] = [];
+    const worker = new Worker(queue, {
+      slow: { run: async (job) => { started.push(job.id); await new Promise<void>((r) => { release = r; }); } },
+    }, log, { concurrency: 1, leaseSeconds: 30, pollMs: 5 });
+    await queue.enqueue(db, 'slow', {}, 'a');
+    await queue.enqueue(db, 'slow', {}, 'b');
+    worker.start();
+    while (started.length === 0) await new Promise((r) => setTimeout(r, 5));
+    const stopped = worker.stop();
+    let done = false;
+    void stopped.then(() => { done = true; });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(done).toBe(false); // still waiting for the in-flight job
+    release();
+    await stopped;
+    expect(started).toHaveLength(1);
+    expect(await queue.depth()).toEqual({ done: 1, queued: 1 });
+  });
+});

@@ -15,7 +15,7 @@ import type { Logger } from '../obs/logger.js';
 import { queueDepth, registry } from '../obs/metrics.js';
 import { seedSandbox } from '../sandbox/seed.js';
 
-export interface AppDeps { db: Db; hl: HighLevelClient; queue: JobQueue; log: Logger; config: Pick<Config, 'HIGHLEVEL_MODE' | 'UNDO_WINDOW_HOURS'> & { API_KEY?: string; RATE_LIMIT_PER_MINUTE?: number } }
+export interface AppDeps { db: Db; hl: HighLevelClient; queue: JobQueue; log: Logger; config: Pick<Config, 'HIGHLEVEL_MODE' | 'UNDO_WINDOW_HOURS'> & { API_KEY?: string; RATE_LIMIT_PER_MINUTE?: number }; isShuttingDown?: () => boolean }
 
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)).replace(`${path.sep}dist${path.sep}`, path.sep), '../../web');
 const choice = z.enum(['survivor', 'loser']);
@@ -23,18 +23,23 @@ const overridesSchema = z.partialRecord(z.enum(COMPANY_FIELDS), choice).default(
 const pairBody = z.object({ locationId: z.string().min(1), survivorId: z.string().min(1), loserId: z.string().min(1), overrides: overridesSchema });
 
 /** Health and metrics, served by every role so workers are probed and scraped too. */
-function registerOps(app: FastifyInstance, db: Db, queue: JobQueue) {
+function registerOps(app: FastifyInstance, db: Db, queue: JobQueue, isShuttingDown: () => boolean = () => false) {
   app.get('/healthz', async () => ({ ok: true }));
-  app.get('/readyz', async () => { await db.query('SELECT 1'); return { ok: true }; });
+  // Not ready while draining, so a load balancer stops sending traffic before the process exits.
+  app.get('/readyz', async (_req, reply) => {
+    if (isShuttingDown()) return reply.status(503).send({ ok: false, reason: 'shutting_down' });
+    await db.query('SELECT 1');
+    return { ok: true };
+  });
   app.get('/metrics', async (_req, reply) => {
     for (const [status, n] of Object.entries(await queue.depth())) queueDepth.set({ status }, n);
     return reply.type(registry.contentType).send(await registry.metrics());
   });
 }
 
-export function buildOpsApp(deps: Pick<AppDeps, 'db' | 'queue' | 'log'>) {
+export function buildOpsApp(deps: Pick<AppDeps, 'db' | 'queue' | 'log' | 'isShuttingDown'>) {
   const app = Fastify({ loggerInstance: deps.log, disableRequestLogging: true });
-  registerOps(app as unknown as FastifyInstance, deps.db, deps.queue);
+  registerOps(app as unknown as FastifyInstance, deps.db, deps.queue, deps.isShuttingDown);
   return app;
 }
 
@@ -102,7 +107,7 @@ export function buildApp(deps: AppDeps) {
   const actorOf = (headers: Record<string, unknown>) => (headers['x-actor'] === undefined ? 'api' : headerToken.parse(headers['x-actor']));
   const idemOf = (headers: Record<string, unknown>) => (headers['idempotency-key'] === undefined ? undefined : headerToken.parse(headers['idempotency-key']));
 
-  registerOps(app as unknown as FastifyInstance, db, queue);
+  registerOps(app as unknown as FastifyInstance, db, queue, deps.isShuttingDown);
   // The UI's inline script and style are allowed by hash only, so injected markup cannot run scripts.
   const ui = readFile(path.join(webDir, 'index.html'), 'utf8').then((html) => {
     const hash = (re: RegExp) => `'sha256-${createHash('sha256').update(re.exec(html)?.[1] ?? '').digest('base64')}'`;

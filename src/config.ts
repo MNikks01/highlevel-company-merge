@@ -19,6 +19,8 @@ const schema = z.object({
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
   /** If set, /v1/* requires `Authorization: Bearer <API_KEY>`. */
   API_KEY: z.string().min(16).optional(),
+  /** Hard deadline for draining on SIGTERM; keep below the orchestrator's grace period. */
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(300),
 });
 

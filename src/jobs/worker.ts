@@ -24,6 +24,7 @@ export interface WorkerOptions { concurrency: number; leaseSeconds: number; poll
 export class Worker {
   readonly id = `worker-${randomUUID().slice(0, 8)}`;
   private running = false;
+  private loopDone: Promise<void> = Promise.resolve();
   private inFlight = new Set<Promise<void>>();
   private lastReap = 0;
 
@@ -86,13 +87,18 @@ export class Worker {
         }
       }
     };
-    void loop();
+    this.loopDone = loop();
     this.log.info({ worker: this.id, concurrency: this.opts.concurrency }, 'worker started');
   }
 
-  /** Stops claiming and waits for running jobs. Unfinished jobs are picked up after their lease expires. */
+  /**
+   * Stops claiming, then waits for the loop to exit (so a job claimed during its last turn is
+   * tracked) and for running jobs to finish. A job cut off by a hard kill is resumed from its
+   * journal by another worker once its lease expires.
+   */
   async stop(): Promise<void> {
     this.running = false;
+    await this.loopDone;
     await Promise.allSettled([...this.inFlight]);
   }
 }

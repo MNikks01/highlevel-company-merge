@@ -102,3 +102,15 @@ describe('security', () => {
     expect(() => loadConfig({ HIGHLEVEL_MODE: 'live', HIGHLEVEL_TOKEN: 't', ROLE: 'worker' })).not.toThrow();
   });
 });
+
+describe('readiness during shutdown', () => {
+  it('reports not ready once shutdown starts, while health stays up', async () => {
+    const ctx = await setup();
+    let stopping = false;
+    const app = buildApp({ db: ctx.db, hl: ctx.hl, queue: ctx.queue, log, config: { HIGHLEVEL_MODE: 'sandbox', UNDO_WINDOW_HOURS: 24 }, isShuttingDown: () => stopping });
+    expect((await app.inject({ url: '/readyz' })).statusCode).toBe(200);
+    stopping = true;
+    expect((await app.inject({ url: '/readyz' })).statusCode).toBe(503);
+    expect((await app.inject({ url: '/healthz' })).statusCode).toBe(200);
+  });
+});
