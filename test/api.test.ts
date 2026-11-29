@@ -91,7 +91,8 @@ describe('security', () => {
     const ctx = await setup();
     const app = buildApp({ db: ctx.db, hl: ctx.hl, queue: ctx.queue, log, config: { HIGHLEVEL_MODE: 'sandbox', UNDO_WINDOW_HOURS: 24, RATE_LIMIT_PER_MINUTE: 2 } });
     const codes = [];
-    for (let i = 0; i < 3; i++) codes.push((await app.inject({ url: '/v1/locations/x/duplicates' })).statusCode);
+    // A different (fake) Authorization header on each call must not open a fresh bucket.
+    for (let i = 0; i < 3; i++) codes.push((await app.inject({ url: '/v1/locations/x/duplicates', headers: { authorization: `Bearer fake-${i}` } })).statusCode);
     expect(codes).toEqual([200, 200, 429]);
     expect((await app.inject({ url: '/healthz' })).statusCode).toBe(200);
   });
